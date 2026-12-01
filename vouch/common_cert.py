@@ -501,11 +501,12 @@ def sign_csr(cert_name, csr, private_key, issuer=None, ip_sans=None, alt_names=N
     last_stderr = ""
     for i in range(5):
         check_deadline('approving the CSR')
-        cmd = ['kubectl', 'certificate', 'approve', cert_name, '--request-timeout=10s']
+        cmd = ['kubectl', 'certificate', 'approve', cert_name]
         LOG.info('running: ' + str(cmd))
         try:
-            # kubectl has no overall timeout by default, and --request-timeout is per
-            # request, so also cap the whole run by the time left (PCD-11829)
+            # kubectl has no overall timeout by default, so cap the run by the time
+            # left (PCD-11829). Don't pass --request-timeout: any override flag makes
+            # kubectl skip its in-cluster config and fall back to localhost:8080.
             run_timeout = max(1, min(30, deadline - time.monotonic()))
             result = subprocess.run(cmd, capture_output=True, check=True, timeout=run_timeout)
             success = True
