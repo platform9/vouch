@@ -23,6 +23,22 @@ from kubernetes.dynamic import DynamicClient
 
 LOG = logging.getLogger(__name__)
 
+# (connect, read) timeout in seconds for every Kubernetes API call. Without it a
+# read on a dead apiserver connection blocks forever (PCD-11829). The read
+# timeout is per socket read, not per response; urllib3 makes up to 4 attempts,
+# so the worst case stays under Sanic's 60s response timeout.
+K8S_REQUEST_TIMEOUT = (5, 10)
+
+
+class TimeoutApiClient(kclient.ApiClient):
+    """ApiClient that applies K8S_REQUEST_TIMEOUT to calls that do not set one,
+    including the dynamic client's discovery calls."""
+
+    def request(self, *args, **kwargs):
+        if not kwargs.get('_request_timeout'):
+            kwargs['_request_timeout'] = K8S_REQUEST_TIMEOUT
+        return super().request(*args, **kwargs)
+
 
 def set_logger(new_logger):
     LOG = new_logger
@@ -35,9 +51,10 @@ def config_kubernetes():
     except kconfig.ConfigException:
         kconfig.load_incluster_config()
 
-    v1 = kclient.CoreV1Api()
-    certs_api = kclient.CertificatesV1Api()
-    dyn_client = DynamicClient(kclient.ApiClient())
+    api_client = TimeoutApiClient()
+    v1 = kclient.CoreV1Api(api_client)
+    certs_api = kclient.CertificatesV1Api(api_client)
+    dyn_client = DynamicClient(api_client)
 
     return v1, certs_api, dyn_client
 
@@ -96,7 +113,7 @@ def get_latest_ca_cert(format='cert'):
     try:
         secrets = v1.list_namespaced_secret(namespace=namespace)
     except Exception as e:
-        LOG.error('could not fetch CA certs from kubernetes:', e)
+        LOG.error('could not fetch CA certs from kubernetes: %s', e)
         return None, None, None
 
     if not secrets or not secrets.items:
@@ -339,7 +356,7 @@ def get_all_certs():
     try:
         secrets = v1.list_namespaced_secret(namespace=namespace)
     except Exception as e:
-        LOG.error('error accessing secrets to fetch versioned certs from Kubernetes:', e)
+        LOG.error('error accessing secrets to fetch versioned certs from Kubernetes: %s', e)
         return data
 
     if not secrets or not secrets.items:
