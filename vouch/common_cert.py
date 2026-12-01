@@ -26,7 +26,8 @@ LOG = logging.getLogger(__name__)
 # (connect, read) timeout in seconds for every Kubernetes API call. Without it a
 # read on a dead apiserver connection blocks forever (PCD-11829). The read
 # timeout is per socket read, not per response; urllib3 makes up to 4 attempts,
-# so the worst case stays under Sanic's 60s response timeout.
+# so one call takes at most about 40s. A handler that makes several calls can
+# take longer; sign_csr() has its own overall deadline for that.
 K8S_REQUEST_TIMEOUT = (5, 10)
 
 
@@ -172,7 +173,7 @@ def wait_key_from_secret(v1, secret_name, namespace_name, key):
                 LOG.info(f'secret does not yet have "{key}" present')
         now = int(time.time())
         if now - start > TIMEOUT:
-            raise(f'failed to obtain new CA certificate after {TIMEOUT} seconds')
+            raise Exception(f'failed to obtain new CA certificate after {TIMEOUT} seconds')
         time.sleep(3)
 
 def create_self_signed_issuer(issuer_name):
@@ -407,7 +408,16 @@ def create_cert(cert_name, common_name, alt_names, ttl='13140h'):
     return private_key, cert
 
 
-def sign_csr(cert_name, csr, private_key, issuer=None, ip_sans=None, alt_names=None, ttl=None):
+def sign_csr(cert_name, csr, private_key, issuer=None, ip_sans=None, alt_names=None, ttl=None, timeout=120):
+
+    # overall deadline: once it passes, start no new step (no CSR, no approve,
+    # no further polling), so a slow apiserver can't leave work running long
+    # after the caller has given up (PCD-11829)
+    deadline = time.monotonic() + timeout
+
+    def check_deadline(step):
+        if time.monotonic() > deadline:
+            raise Exception(f'signing {cert_name}: gave up before {step}, {timeout}s deadline passed')
 
     v1, kcerts_api, dyn_client = config_kubernetes()
 
@@ -481,6 +491,7 @@ def sign_csr(cert_name, csr, private_key, issuer=None, ip_sans=None, alt_names=N
 
     LOG.info(f'k8s_csr: {k8s_csr}')
 
+    check_deadline('creating the CSR')
     response = kcerts_api.create_certificate_signing_request(body=k8s_csr)
 
     # LOG.info("k8s_csr response: %s", response)
@@ -489,37 +500,39 @@ def sign_csr(cert_name, csr, private_key, issuer=None, ip_sans=None, alt_names=N
     last_exception = None
     last_stderr = ""
     for i in range(5):
-        cmd = ['kubectl', 'certificate', 'approve', cert_name]
+        check_deadline('approving the CSR')
+        cmd = ['kubectl', 'certificate', 'approve', cert_name, '--request-timeout=10s']
         LOG.info('running: ' + str(cmd))
         try:
-            result = subprocess.run(cmd, capture_output=True, check=True)
+            # kubectl has no overall timeout by default, and --request-timeout is per
+            # request, so also cap the whole run by the time left (PCD-11829)
+            run_timeout = max(1, min(30, deadline - time.monotonic()))
+            result = subprocess.run(cmd, capture_output=True, check=True, timeout=run_timeout)
             success = True
             break
         except subprocess.CalledProcessError as e:
             last_exception = e
             last_stderr = e.stderr
             LOG.info(f"kubectl command failed with return code {e.returncode}")
-            LOG.info("kubectl stderr:", e.stderr)
+            LOG.info("kubectl stderr: %s", e.stderr)
         except FileNotFoundError:
             raise Exception("unable to approve certificate: kubectl is not in the PATH")
         except Exception as e:
             last_exception = e
-            LOG.info('error attempting to approve "%s": %s', (cert_name, e))
+            LOG.info('error attempting to approve "%s": %s', cert_name, e)
         time.sleep(1+i)
 
     if not success:
         raise Exception(f'unable to approve certificate: {last_exception}: {last_stderr}')
 
     cert = None
-    timeout = 120
-    start = time.time()
     while True:
+        check_deadline('reading the signed certificate')
         LOG.info("checking if cert is ready")
         csr_body = kcerts_api.read_certificate_signing_request(name=cert_name)
         if csr_body.status.certificate is None:
-            now = time.time()
-            if now - start > timeout:
-                raise(f'timed out waiting for certificate creation ({timeout} seconds)')
+            if time.monotonic() + 5 > deadline:
+                raise Exception(f'timed out waiting for certificate creation ({timeout} seconds)')
             time.sleep(5)
             continue
         cert = base64.b64decode(csr_body.status.certificate)

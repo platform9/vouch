@@ -23,6 +23,9 @@ from common_cert import get_latest_ca_cert, sign_csr, set_logger
 LOG = logging.getLogger(__name__)
 set_logger(LOG.info)
 
+# overall budget for one /v1/sign/cert, in seconds
+SIGN_TIMEOUT = 45
+
 # return the root CA
 def get_ca_data():
 
@@ -148,14 +151,15 @@ def sign_cert(request):
     ttl = j.get("ttl", [])
 
     logger.info(f'signing CSR {cert_name}')
-    cert = sign_csr(cert_name, j['csr'], j['private_key'], ip_sans, alt_names, ttl)
+    # stop starting new signing steps before Sanic's 60s response timeout (PCD-11829)
+    cert = sign_csr(cert_name, j['csr'], j['private_key'], ip_sans, alt_names, ttl, timeout=SIGN_TIMEOUT)
     logger.info(f'Generated cert: {cert}')
 
     issuing_ca = ""
     try:
         issuing_ca, _, _ = get_latest_ca_cert(format='pem')
     except Exception as e:
-        logger.info('failed getting issuing_ca: {e}')
+        logger.info(f'failed getting issuing_ca: {e}')
 
     if type(cert) == bytes:
         cert = cert.decode()
