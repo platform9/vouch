@@ -152,7 +152,7 @@ def sign_cert(request):
 
     logger.info(f'signing CSR {cert_name}')
     # stop starting new signing steps before Sanic's 60s response timeout (PCD-11829)
-    cert = sign_csr(cert_name, j['csr'], j['private_key'], ip_sans, alt_names, ttl, timeout=SIGN_TIMEOUT)
+    cert = sign_csr(cert_name, j['csr'], j['private_key'], ip_sans=ip_sans, alt_names=alt_names, ttl=ttl, timeout=SIGN_TIMEOUT)
     logger.info(f'Generated cert: {cert}')
 
     issuing_ca = ""
