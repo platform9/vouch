@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import asyncio
 import os
 import logging
 
@@ -74,7 +75,8 @@ async def v1_cas(request):
     if not validated:
         return rv
 
-    return get_cas(request)
+    # blocking Kubernetes calls: keep them off the event loop (PCD-11829)
+    return await asyncio.to_thread(get_cas, request)
 
 # get current CA cert
 
@@ -86,7 +88,8 @@ async def v1_get_current_ca(request):
     if not validated:
         return rv
 
-    return get_current_ca(request)
+    # blocking Kubernetes calls: keep them off the event loop (PCD-11829)
+    return await asyncio.to_thread(get_current_ca, request)
 
 # generate a new CA root cert
 
@@ -98,7 +101,8 @@ async def v1_generate_new_ca_root_cert(request):
     if not validated:
         return rv
 
-    return generate_new_ca_root_cert(request)
+    # blocking Kubernetes calls: keep them off the event loop (PCD-11829)
+    return await asyncio.to_thread(generate_new_ca_root_cert, request)
 
 # sign a host cert
 
@@ -110,7 +114,8 @@ async def v1_sign_cert(request):
     if not validated:
         return rv
 
-    return sign_cert(request)
+    # blocking Kubernetes calls: keep them off the event loop (PCD-11829)
+    return await asyncio.to_thread(sign_cert, request)
 
 # obtain service user credential
 

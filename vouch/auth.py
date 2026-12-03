@@ -15,6 +15,11 @@ _validations = {}
 
 cache_lock = asyncio.Lock()
 
+# (connect, read) timeout in seconds for keystone calls. These run in a worker
+# thread so a slow keystone can't block the event loop that also serves /ping
+# and the noauth endpoints (PCD-11829).
+KEYSTONE_TIMEOUT = (5, 10)
+
 def _get_vouch_keystone_token():
 
     global _token
@@ -43,7 +48,7 @@ def _get_vouch_keystone_token():
             }
     }
 
-    response = requests.post(url, headers=headers, json=payload)
+    response = requests.post(url, headers=headers, json=payload, timeout=KEYSTONE_TIMEOUT)
 
     if response.status_code != 201:
         LOG.info(f'_get_vouch_keystone_token() status_code {response.status_code}')
@@ -74,7 +79,7 @@ def get_vouch_keystone_token():
                 LOG.info(f"error obtaining vouch's keystone token: {e}")
             time.sleep(1 + i)
         if not success:
-            raise(f"was never able to obtain a vouch keystone token, error {last_error}")
+            raise Exception(f"was never able to obtain a vouch keystone token, error {last_error}")
 
     return _token
 
@@ -94,6 +99,25 @@ async def cache_candidate_token(candidate_token):
     async with cache_lock:
         _validations[candidate_token] = time.time()
 
+def _validate_with_keystone(url, headers):
+
+    success = False
+    last_error = None
+    for i in range(0, 5):
+        try:
+            response = requests.get(url, headers=headers, timeout=KEYSTONE_TIMEOUT)
+            success = True
+            break
+        except Exception as e:
+            last_error = e
+            LOG.info(f'failed to validate token: {e}')
+        time.sleep(1 + i)
+
+    if not success:
+        raise Exception(f"error validating caller's keystone token: {last_error}")
+
+    return response
+
 async def validate_keystone_token(candidate_token):
 
     cached = await check_cached_token(candidate_token)
@@ -102,7 +126,7 @@ async def validate_keystone_token(candidate_token):
         return True, None
 
     # this does not actually need a lock around it
-    token = get_vouch_keystone_token()
+    token = await asyncio.to_thread(get_vouch_keystone_token)
 
     headers = {
         "X-Auth-Token": token,
@@ -112,20 +136,7 @@ async def validate_keystone_token(candidate_token):
     infra_fqdn = os.environ["INFRA_FQDN"]
     url = f'https://{infra_fqdn}/keystone/v3/auth/tokens'
 
-    success = False
-    last_error = None
-    for i in range(0, 5):
-        try:
-            response = requests.get(url, headers=headers)
-            success = True
-            break
-        except Exception as e:
-            last_error = e
-            LOG.info(f'failed to validate token: {e}')
-        time.sleep(1 + i)
-
-    if not success:
-        raise Exception(f"error validating caller's keystone token: {e}")
+    response = await asyncio.to_thread(_validate_with_keystone, url, headers)
 
     if response.status_code != 200:
         # we expect a 200 from the token validation, display if it isn't what we thought

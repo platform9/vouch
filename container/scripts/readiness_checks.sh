@@ -1,5 +1,5 @@
 #!/bin/bash
 
-# The Consul-era Vouch checked the vault token and status. Right now we have neither.
-
-exit 0
+# Fail when vouch stops serving requests. /ping runs on the same event loop as
+# every other endpoint, so a blocked loop makes this time out (PCD-11829).
+exec python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8558/ping', timeout=4)"
