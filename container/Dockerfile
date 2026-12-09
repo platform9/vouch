@@ -1,38 +1,18 @@
 FROM ubuntu:22.04
 
-RUN apt-get -y update
-RUN apt-get -y install gettext-base
-RUN apt-get -y install wget
-RUN apt-get -y install vim
-RUN apt-get -y install curl
-RUN apt-get -y install net-tools
-RUN apt-get -y install unzip
-RUN apt-get -y install python3-dev
-RUN apt-get -y install build-essential
-RUN apt-get -y install python3-pip
-RUN apt-get -y install libmysqlclient-dev
-RUN apt-get -y install default-libmysqlclient-dev
-RUN apt-get -y install libssl-dev
-RUN apt-get -y install mysql-client
-RUN apt-get -y install python3-openssl
-RUN apt-get -y install pkg-config
-RUN apt-get -y install jq
+# Runtime needs: envsubst (vouch.sh), python3 with kubernetes, prometheus_client, sanic,
+# requests and cryptography (python3-openssl pulls python3-cryptography), and kubectl
+# (common_cert.py runs "kubectl certificate approve"). Nothing is compiled, so no
+# build-essential / -dev packages; debug tools and mysql-client were unused.
+RUN apt-get update -y \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl gettext-base python3 python3-pip python3-openssl \
+ && pip install --no-cache-dir kubernetes==36.0.1 prometheus_client==0.25.0 sanic==25.12.0 requests==2.34.2 \
+ && apt-get purge -y --auto-remove python3-pip \
+ && rm -rf /var/lib/apt/lists/* /root/.cache
 
-RUN cd /bin && curl -o kubectl https://s3.us-west-2.amazonaws.com/amazon-eks/1.34.2/2025-11-13/bin/linux/amd64/kubectl
-RUN chmod +x /bin/kubectl
-
-RUN pip install kubernetes==36.0.1
-RUN pip install prometheus_client==0.25.0
-RUN pip install sanic==25.12.0
-RUN pip install requests==2.34.2
-
-# install vouch
-#COPY vouch-sdist.tgz vault-sdist.tgz /tmp/
-#RUN pip install --no-cache-dir /tmp/vouch-sdist.tgz \
-# /tmp/vault-sdist.tgz \
-# && rm -f /tmp/vouch-sdist.tgz /tmp/vault-sdist.tgz \
-# && ln -s /usr/local/bin/init-region /root/init-region \
-######### && ln -s /usr/local/bin/renew-token /root/renew-token
+RUN curl -fsSL -o /bin/kubectl https://s3.us-west-2.amazonaws.com/amazon-eks/1.34.2/2025-11-13/bin/linux/amd64/kubectl \
+ && chmod +x /bin/kubectl
 
 RUN mkdir -p /templates /vouch /root
 COPY vouch/* /vouch/
