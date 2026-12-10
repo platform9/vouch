@@ -466,6 +466,14 @@ def sign_csr(cert_name, csr, private_key, issuer=None, ip_sans=None, alt_names=N
     else:
         signer_name = 'issuers.cert-manager.io/' + namespace + '.' + issuer
 
+    # k8s CSR expirationSeconds has a minimum of 600; if the requested ttl is
+    # below that, omit the field and let the signer's default duration apply.
+    expiration_seconds = int(float(ttl.rstrip('h')) * 3600)
+    if expiration_seconds < 600:
+        LOG.info('requested ttl %ss below k8s minimum, omitting expirationSeconds',
+                 expiration_seconds)
+        expiration_seconds = None
+
     usages = ['client auth', 'server auth']
 
     if alt_names:
@@ -478,15 +486,15 @@ def sign_csr(cert_name, csr, private_key, issuer=None, ip_sans=None, alt_names=N
         csr = csr.encode()
     csr_b64 = base64.b64encode(csr).decode('utf-8')
 
+    spec_kwargs = dict(request=csr_b64, signer_name=signer_name, usages=usages)
+    if expiration_seconds is not None:
+        spec_kwargs['expiration_seconds'] = expiration_seconds
+
     k8s_csr = kclient.V1CertificateSigningRequest(
         api_version="certificates.k8s.io/v1",
         kind="CertificateSigningRequest",
         metadata=kclient.V1ObjectMeta(name=cert_name, namespace=namespace, annotations=annotations),
-        spec=kclient.V1CertificateSigningRequestSpec(
-            request=csr_b64,
-            signer_name=signer_name,
-            usages=usages,
-        )
+        spec=kclient.V1CertificateSigningRequestSpec(**spec_kwargs)
     )
 
     LOG.info(f'k8s_csr: {k8s_csr}')
