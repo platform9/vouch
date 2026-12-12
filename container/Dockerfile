@@ -1,30 +1,34 @@
-FROM ubuntu:22.04
+FROM ubuntu:jammy-20261114.1@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
 
-RUN apt-get -y update
-RUN apt-get -y install gettext-base
-RUN apt-get -y install wget
-RUN apt-get -y install vim
-RUN apt-get -y install curl
-RUN apt-get -y install net-tools
-RUN apt-get -y install unzip
-RUN apt-get -y install python3-dev
-RUN apt-get -y install build-essential
-RUN apt-get -y install python3-pip
-RUN apt-get -y install libmysqlclient-dev
-RUN apt-get -y install default-libmysqlclient-dev
-RUN apt-get -y install libssl-dev
-RUN apt-get -y install mysql-client
-RUN apt-get -y install python3-openssl
-RUN apt-get -y install pkg-config
-RUN apt-get -y install jq
+# kubectl is run by vouch/common_cert.py to approve CSRs. Keep it on the newest
+# EKS build of the cluster's minor version, and update the checksum with it.
+ARG KUBECTL_URL=https://s3.us-west-2.amazonaws.com/amazon-eks/1.34.13/2026-12-04/bin/linux/amd64/kubectl
+ARG KUBECTL_SHA256=687752dbda2432e840c827d359631729a2c5ac1e6ae6b50128ca81e3ed04cb10
 
-RUN cd /bin && curl -o kubectl https://s3.us-west-2.amazonaws.com/amazon-eks/1.34.2/2025-11-13/bin/linux/amd64/kubectl
-RUN chmod +x /bin/kubectl
-
-RUN pip install kubernetes==36.0.1
-RUN pip install prometheus_client==0.25.0
-RUN pip install sanic==25.12.0
-RUN pip install requests==2.34.2
+# Runtime packages only: no compiler, -dev packages or debug tools. The pip
+# packages are wheels or pure Python, so nothing is compiled here.
+# The satisfy line requires fixed versions of packages the pinned base ships
+# with known CVEs (CVE-2026-136270 in glibc); it fails the build if the
+# archive cannot supply them.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      gettext-base \
+      ca-certificates \
+      curl \
+      jq \
+      mysql-client \
+      python3-pip \
+      python3-openssl \
+ && apt-get -y --no-install-recommends satisfy "libc6 (>= 2.35-0ubuntu3.19), libc-bin (>= 2.35-0ubuntu3.19)" \
+ && curl -fsSL -o /bin/kubectl "$KUBECTL_URL" \
+ && echo "$KUBECTL_SHA256  /bin/kubectl" | sha256sum -c - \
+ && chmod +x /bin/kubectl \
+ && pip3 install --no-cache-dir \
+      kubernetes==36.0.1 \
+      prometheus_client==0.25.0 \
+      sanic==25.12.0 \
+      requests==2.34.2 \
+ && rm -rf /var/lib/apt/lists/*
 
 # install vouch
 #COPY vouch-sdist.tgz vault-sdist.tgz /tmp/
