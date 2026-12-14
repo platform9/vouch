@@ -135,7 +135,6 @@ def get_latest_ca_cert(format='cert'):
 
     if latest_ca_cert:
         pem = latest_ca_cert.decode()
-        LOG.info(pem)
         if format == 'cert':
             c = x509.load_pem_x509_certificate(bytes(pem.encode("utf-8")),default_backend())
         elif format == 'pem':
@@ -209,7 +208,6 @@ def create_self_signed_issuer(issuer_name):
         }
 
     new_issuer_response = issuer_api.create(body=new_issuer)
-    LOG.info(new_issuer_response)
 
     LOG.info(f'self-signed issuer "{issuer_name}" successfully created')
 
@@ -254,7 +252,6 @@ def create_cert_from_issuer(name, issuer):
     certificate_api = dyn_client.resources.get(api_version='cert-manager.io/v1', kind='Certificate')
 
     new_cert_response = certificate_api.create(body=new_cert)
-    LOG.info(new_cert_response)
 
     cert = wait_key_from_secret(v1, secret_name, namespace, "ca.crt")
 
@@ -299,7 +296,7 @@ def create_new_ca(name):
         }
 
     new_issuer_response = issuer_api.create(body=new_issuer)
-    LOG.info(new_issuer_response)
+    LOG.info('created Issuer %s', issuer_name)
 
     return cert
 
@@ -327,7 +324,9 @@ def get_wanted_or_max_ttl(ttl):
     if isinstance(ttl, str):
         if ttl.endswith('h'):
             ttl = ttl[:-1]
-    wanted_ttl = int(ttl)
+    # tolerate float hours — max_possible_ttl below is a float, and the string
+    # we format on the way out gets fed back in by sign_csr
+    wanted_ttl = int(float(ttl))
 
     not_after = ca.not_valid_after
     now = datetime.datetime.utcnow()
@@ -404,7 +403,7 @@ def create_cert(cert_name, common_name, alt_names, ttl='13140h'):
 
     private_key, csr = generate_csr(common_name, alt_names, ttl)
 
-    cert = sign_csr(cert_name, csr, private_key)
+    cert = sign_csr(cert_name, csr, private_key, ttl=ttl)
     return private_key, cert
 
 
@@ -428,8 +427,6 @@ def sign_csr(cert_name, csr, private_key, issuer=None, ip_sans=None, alt_names=N
         "experimental.cert-manager.io/private-key-secret-name": secret_name,
         "platform9/certificate-regime": "ikr"
     }
-
-    LOG.info(f'private_key: {private_key}')
 
     if type(private_key) == str:
         private_key = private_key.encode()
@@ -466,35 +463,39 @@ def sign_csr(cert_name, csr, private_key, issuer=None, ip_sans=None, alt_names=N
     else:
         signer_name = 'issuers.cert-manager.io/' + namespace + '.' + issuer
 
+    # k8s CSR expirationSeconds has a minimum of 600; if the requested ttl is
+    # below that, omit the field and let the signer's default duration apply.
+    expiration_seconds = int(float(ttl.rstrip('h')) * 3600)
+    if expiration_seconds < 600:
+        LOG.info('requested ttl %ss below k8s minimum, omitting expirationSeconds',
+                 expiration_seconds)
+        expiration_seconds = None
+
     usages = ['client auth', 'server auth']
 
     if alt_names:
         san_ext = x509.SubjectAlternativeName([ x509.DNSName(alt) for alt in alt_names ])
         csr = csr.add_extension(san_ext, critical=False)
 
-    LOG.info(f'csr: {csr}')
+    LOG.info('csr built (%d bytes)', len(csr))
 
     if type(csr) == str:
         csr = csr.encode()
     csr_b64 = base64.b64encode(csr).decode('utf-8')
 
+    spec_kwargs = dict(request=csr_b64, signer_name=signer_name, usages=usages)
+    if expiration_seconds is not None:
+        spec_kwargs['expiration_seconds'] = expiration_seconds
+
     k8s_csr = kclient.V1CertificateSigningRequest(
         api_version="certificates.k8s.io/v1",
         kind="CertificateSigningRequest",
         metadata=kclient.V1ObjectMeta(name=cert_name, namespace=namespace, annotations=annotations),
-        spec=kclient.V1CertificateSigningRequestSpec(
-            request=csr_b64,
-            signer_name=signer_name,
-            usages=usages,
-        )
+        spec=kclient.V1CertificateSigningRequestSpec(**spec_kwargs)
     )
-
-    LOG.info(f'k8s_csr: {k8s_csr}')
 
     check_deadline('creating the CSR')
     response = kcerts_api.create_certificate_signing_request(body=k8s_csr)
-
-    # LOG.info("k8s_csr response: %s", response)
 
     success = False
     last_exception = None
