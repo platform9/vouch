@@ -1,4 +1,4 @@
-FROM ubuntu:jammy-20261114.1@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
+FROM ubuntu:jammy-20261214.1@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
 
 # kubectl is run by vouch/common_cert.py to approve CSRs. Keep it on the newest
 # EKS build of the cluster's minor version, and update the checksum with it.
